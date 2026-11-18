@@ -82,6 +82,7 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
   let tab = 0;
   let cursor = 0;
   let editing = false;
+  let focused = false;
   let notice = ''; // a one-line warning under the options; the next key clears it
   let finished = false;
   let cachedLines;
@@ -108,7 +109,11 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
   signal?.addEventListener('abort', onAbort, { once: true });
   if (signal?.aborted) onAbort();
 
-  const refresh = () => { cachedLines = undefined; tui.requestRender(); };
+  const refresh = () => {
+    editor.focused = focused && editing;
+    cachedLines = undefined;
+    tui.requestRender();
+  };
   const pickOf = (index) => {
     if (!picks.has(index)) picks.set(index, { chosen: new Set(), text: '' });
     return picks.get(index);
@@ -308,5 +313,11 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
     return lines;
   }
 
-  return { render, invalidate: () => { cachedLines = undefined; }, handleInput };
+  return {
+    get focused() { return focused; },
+    set focused(value) { focused = value; refresh(); },
+    render,
+    invalidate: () => { cachedLines = undefined; },
+    handleInput,
+  };
 }

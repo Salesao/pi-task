@@ -7,7 +7,7 @@ import { normalizeTaskResult } from "../src/result.js";
 // the pi-tui kit. Here a fake kit stands in for it, so the keys, answers and abort handling run under node:test.
 
 class FakeEditor {
-  constructor() { this.text = ""; this.onSubmit = undefined; }
+  constructor() { this.text = ""; this.onSubmit = undefined; this.focused = false; }
   setText(text) { this.text = text; }
   getText() { return this.text; }
   handleInput(data) {
@@ -15,7 +15,7 @@ class FakeEditor {
     else if (data === "clear") this.text = "";
     else this.text += data;
   }
-  render() { return [`| ${this.text}`]; }
+  render() { return [`| ${this.text}${this.focused ? "\x1b_pi:c\x07" : ""}`]; }
   invalidate() {}
 }
 
@@ -107,6 +107,21 @@ test("Type something.: an empty answer is not recorded and the editor stays open
   assert.ok(component.render(80).some((line) => line.includes("Your answer:")), "the editor is still open");
   press("keep the old db", "enter");
   assert.deepEqual(calls, [{ answers: [{ header: "3 Rollback", kind: "text", label: "keep the old db" }], cancelled: false }]);
+});
+
+test("Type something.: the focused editor exposes its cursor so Pi can keep input visible", () => {
+  for (const currentQuestion of [ROLLBACK, TAGS]) {
+    const { component, press } = open([currentQuestion]);
+    component.focused = true; // Pi focuses the outer custom component.
+    press("down", "down", "enter", "my answer");
+    assert.ok(component.render(80).some((line) => line.includes("my answer\x1b_pi:c\x07")));
+    component.focused = false;
+    assert.ok(!component.render(80).some((line) => line.includes("\x1b_pi:c\x07")));
+    component.focused = true;
+    assert.ok(component.render(80).some((line) => line.includes("my answer\x1b_pi:c\x07")));
+    press("escape");
+    assert.ok(!component.render(80).some((line) => line.includes("\x1b_pi:c\x07")));
+  }
 });
 
 test("Esc cancels the window", () => {
