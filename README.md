@@ -4,6 +4,8 @@
 
 Install from npm with `pi install npm:pi-task`, then restart Pi or reload extensions. To work from a checkout instead, run `pi install /absolute/path/to/pi-task`; to load one extension file for a single session without changing settings, use `pi -e /absolute/path/to/extensions/index.js`. For an isolated installation, set `PI_CODING_AGENT_DIR` to a fresh directory on every command.
 
+Use `/pi-task` to ask Pi to clarify the current task through the question window, or `/pi-task <topic>` to specify what to clarify. The command asks the model to prepare the questions; `pi_task` is the tool the model calls to display them.
+
 Call `pi_task` with `questions`, an array of 1–4 objects. Each object has a `question`, a `header` of at most 12 characters, an optional `context` of at most 600 characters, an optional `multiSelect` flag (default `false`), and 2–4 `options`. Each option has a unique `label` and an optional `description`.
 
 ```json

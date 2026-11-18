@@ -30,6 +30,15 @@ export default async function register(pi) {
     activeWindows.clear();
   });
 
+  pi.registerCommand('pi-task', {
+    description: 'Ask clarifying questions using the pi_task window',
+    handler: async (args) => {
+      const topic = args.trim();
+      const request = topic ? `about this topic: ${topic}` : 'about the current task or conversation';
+      pi.sendUserMessage(`Use pi_task to ask me relevant clarifying questions ${request}. If there is not enough context to form useful questions, ask me what to clarify first.`, { deliverAs: 'followUp' });
+    },
+  });
+
   pi.registerTool(defineTool({
     name: 'pi_task',
     label: 'Ask the user',

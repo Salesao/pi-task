@@ -34,11 +34,15 @@ async function setup(t, scope = '@earendil-works') {
   }
   const handlers = {};
   const tools = [];
+  const commands = new Map();
+  const messages = [];
   await (await import(pathToFileURL(join(root, 'extensions/index.js')))).default({
     registerTool: (tool) => tools.push(tool), on: (event, handler) => { handlers[event] = handler; },
+    registerCommand: (name, command) => commands.set(name, command),
+    sendUserMessage: (...args) => messages.push(args),
   });
   assert.deepEqual(tools.map(({ name }) => name), ['pi_task']);
-  return { tool: tools[0], shutdown: handlers.session_shutdown };
+  return { tool: tools[0], commands, messages, shutdown: handlers.session_shutdown };
 }
 
 function open(tool, { signal, input = params, mode = 'tui' } = {}) {
@@ -69,6 +73,22 @@ test('registers only pi_task with either Pi package scope and reports a selectio
     component.handleInput('enter');
     assert.match(await expectResult(result, 'submitted', [{ header: 'Choice', kind: 'option', label: 'Two' }]), /selected "Two"/);
     assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  }
+});
+
+test('/pi-task asks the agent to use the question window for the current task or a supplied topic', async (t) => {
+  for (const scope of ['@earendil-works', '@mariozechner']) {
+    const { commands, messages } = await setup(t, scope);
+    const command = commands.get('pi-task');
+    assert.ok(command, 'command is registered for slash-command discovery');
+    assert.ok(command.description);
+    await command.handler('', {});
+    await command.handler('  release plan  ', {});
+    assert.match(messages[0][0], /pi_task/);
+    assert.match(messages[0][0], /current/);
+    assert.match(messages[1][0], /pi_task/);
+    assert.match(messages[1][0], /release plan/);
+    assert.deepEqual(messages.map(([, options]) => options), [{ deliverAs: 'followUp' }, { deliverAs: 'followUp' }]);
   }
 });
 
