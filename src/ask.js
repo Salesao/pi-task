@@ -2,12 +2,161 @@
 // descriptions, a free "Type something." answer, Submit, Esc. A port of Pi's examples/extensions/questionnaire.ts
 // plus multi-select, modelled on Claude Code's AskUserQuestion: a question with `multiSelect: true` shows
 // checkboxes (Space/Enter toggles) and a Next/Submit row instead of answering on the first Enter.
-// Nothing here imports Pi packages: index.js passes in the pi-tui kit
-// ({ Editor, Key, matchesKey, visibleWidth, wrapTextWithAnsi }), so the logic is testable under node:test.
-
+// Nothing here imports Pi packages or pi-tui: omp 19 removed the pi-tui component API, so the window is a
+// plain { render(width), handleInput(data) } rows object with its own key decoding, width/wrap helpers and editor.
 export const ASK_LIMITS = { questions: 4, minOptions: 2, options: 4, header: 12, context: 600 };
 const OTHER_LABEL = 'Type something.';
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
+const CURSOR_MARKER = '\x1b_pi:c\x07';
+const ANSI_PATTERN = '\\x1b(?:\\[[0-?]*[ -/]*[@-~]|[\\]_][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\))';
+const ANSI_GLOBAL = new RegExp(ANSI_PATTERN, 'g');
+const ANSI_AT = new RegExp(ANSI_PATTERN, 'y');
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+function graphemeWidth(segment) {
+  if (!segment) return 0;
+  if (/\p{Extended_Pictographic}/u.test(segment) || segment.includes('\ufe0f')) return 2;
+  const cp = segment.codePointAt(0);
+  if (cp === undefined || cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  if (/\p{Mark}|\p{Default_Ignorable_Code_Point}/u.test(segment)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) || cp === 0x2329 || cp === 0x232a
+    || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f)
+    || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff)
+    || (cp >= 0xfe10 && cp <= 0xfe19) || (cp >= 0xfe30 && cp <= 0xfe6f)
+    || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6)
+    || (cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x20000 && cp <= 0x3fffd)
+  ) return 2;
+  return 1;
+}
+function visibleWidth(value) {
+  let width = 0;
+  for (const { segment } of graphemes.segment(String(value).replace(ANSI_GLOBAL, ''))) width += graphemeWidth(segment);
+  return width;
+}
+function tokenize(value) {
+  const tokens = [];
+  let index = 0;
+  while (index < value.length) {
+    ANSI_AT.lastIndex = index;
+    const ansi = ANSI_AT.exec(value);
+    if (ansi) { tokens.push({ ansi: ansi[0] }); index += ansi[0].length; continue; }
+    const cp = value.codePointAt(index);
+    let chunk = String.fromCodePoint(cp);
+    index += chunk.length;
+    while (index < value.length) {
+      const next = value.codePointAt(index);
+      const nextChunk = String.fromCodePoint(next);
+      if (!/\p{Mark}|\u200d|\ufe0f/u.test(nextChunk)) break;
+      chunk += nextChunk;
+      index += nextChunk.length;
+    }
+    tokens.push({ chunk });
+  }
+  return tokens;
+}
+function wrapTextWithAnsi(value, width) {
+  const maxWidth = Math.max(1, width);
+  const lines = [];
+  for (const rawLine of String(value).split('\n')) {
+    let line = '';
+    let lineWidth = 0;
+    let active = '';
+    for (const token of tokenize(rawLine)) {
+      if (token.ansi) {
+        line += token.ansi;
+        if (token.ansi.endsWith('m')) active = /^\x1b\[0?m$/.test(token.ansi) ? '' : active + token.ansi;
+        continue;
+      }
+      const w = graphemeWidth(token.chunk);
+      if (lineWidth > 0 && lineWidth + w > maxWidth) {
+        lines.push(line + (active ? '\x1b[0m' : ''));
+        line = active;
+        lineWidth = 0;
+      }
+      line += token.chunk;
+      lineWidth += w;
+    }
+    lines.push(line);
+  }
+  return lines.length ? lines : [''];
+}
+const KEY_SEQUENCES = new Map([
+  ['\x1b', 'escape'], ['\r', 'enter'], ['\n', 'enter'], ['\x1bOM', 'enter'],
+  ['\t', 'tab'], ['\x1b[Z', 'shift+tab'], [' ', 'space'], ['\x7f', 'backspace'], ['\x08', 'backspace'],
+  ['\x1b[A', 'up'], ['\x1bOA', 'up'], ['\x1b[B', 'down'], ['\x1bOB', 'down'],
+  ['\x1b[C', 'right'], ['\x1bOC', 'right'], ['\x1b[D', 'left'], ['\x1bOD', 'left'],
+  ['\x1b[H', 'home'], ['\x1bOH', 'home'], ['\x1b[1~', 'home'], ['\x1b[7~', 'home'],
+  ['\x1b[F', 'end'], ['\x1bOF', 'end'], ['\x1b[4~', 'end'], ['\x1b[8~', 'end'],
+  ['\x1b[3~', 'delete'], ['\x1b[5~', 'pageUp'], ['\x1b[[5~', 'pageUp'],
+  ['\x1b[6~', 'pageDown'], ['\x1b[[6~', 'pageDown'],
+]);
+const KITTY_KEYS = new Map([
+  [27, 'escape'], [9, 'tab'], [13, 'enter'], [57414, 'enter'], [32, 'space'], [127, 'backspace'], [8, 'backspace'],
+  [57417, 'left'], [57418, 'right'], [57419, 'up'], [57420, 'down'],
+  [57421, 'pageUp'], [57422, 'pageDown'], [57423, 'home'], [57424, 'end'], [57426, 'delete'],
+]);
+function kittyKey(codepoint, modifier) {
+  const effectiveModifier = modifier & ~(64 | 128);
+  const key = KITTY_KEYS.get(codepoint);
+  if (key === 'tab' && (effectiveModifier & 1)) return 'shift+tab';
+  if (key) return key;
+  if (effectiveModifier === 0 || effectiveModifier === 1) {
+    if (codepoint >= 32 && !(codepoint >= 0x7f && codepoint < 0xa0) && !(codepoint >= 0xe000 && codepoint <= 0xf8ff)) {
+      return { text: String.fromCodePoint(codepoint) };
+    }
+  }
+  return undefined;
+}
+/** Decodes one terminal input chunk into { key } or { text }. Unknown escape sequences are ignored. */
+function parseInput(data) {
+  if (typeof data !== 'string' || data.length === 0) return {};
+  const csiU = data.match(/^\x1b\[(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/);
+  if (csiU) {
+    if (csiU[5] && Number(csiU[5]) === 3) return { key: 'release' };
+    const codepoint = Number(csiU[1]);
+    const shifted = csiU[2] ? Number(csiU[2]) : undefined;
+    const modifier = (csiU[4] ? Number(csiU[4]) : 1) - 1;
+    const decoded = kittyKey(codepoint, modifier);
+    if (typeof decoded === 'string') return { key: decoded };
+    if (decoded) {
+      if (shifted !== undefined) decoded.text = String.fromCodePoint(shifted);
+      return decoded;
+    }
+    return { key: 'unknown' };
+  }
+  const arrow = data.match(/^\x1b\[1;(\d+)(?::(\d+))?([ABCD])$/);
+  if (arrow) {
+    if (arrow[2] && Number(arrow[2]) === 3) return { key: 'release' };
+    const modifier = Number(arrow[1]) - 1;
+    if (modifier === 0) return { key: { A: 'up', B: 'down', C: 'right', D: 'left' }[arrow[3]] };
+    return { key: 'unknown' };
+  }
+  const func = data.match(/^\x1b\[(\d+)(?:;(\d+))?(?::(\d+))?~$/);
+  if (func) {
+    if (func[3] && Number(func[3]) === 3) return { key: 'release' };
+    const modifier = func[2] ? Number(func[2]) - 1 : 0;
+    if (modifier === 0) {
+      const key = { 3: 'delete', 5: 'pageUp', 6: 'pageDown', 7: 'home', 8: 'end' }[Number(func[1])];
+      if (key) return { key };
+    }
+    return { key: 'unknown' };
+  }
+  const homeEnd = data.match(/^\x1b\[1;(\d+)(?::(\d+))?([HF])$/);
+  if (homeEnd) {
+    if (homeEnd[2] && Number(homeEnd[2]) === 3) return { key: 'release' };
+    if (Number(homeEnd[1]) === 1) return { key: homeEnd[3] === 'H' ? 'home' : 'end' };
+    return { key: 'unknown' };
+  }
+  const sequence = KEY_SEQUENCES.get(data);
+  if (sequence) return { key: sequence };
+  if (data.length === 1) {
+    const code = data.charCodeAt(0);
+    if (code >= 32 && code !== 127) return { text: data };
+    return { key: 'unknown' };
+  }
+  if (!/[\x00-\x08\x0b-\x1f\x7f]/.test(data) && !data.startsWith('\x1b')) return { text: data };
+  return { key: 'unknown' };
+}
 
 /** Checks and trims the tool parameters: { ok: true, questions } or { ok: false, error }. */
 export function normalizeAskParams(params) {
@@ -72,9 +221,9 @@ function describeAnswer({ header, kind, label, selections }) {
 /**
  * The component for ctx.ui.custom. done({ answers, cancelled, reason? }) is called exactly once:
  * on Submit, Esc, or when `signal` aborts (ctx.ui.custom takes no signal, so the component listens itself).
+ * It returns a rows object, which both Pi's custom component API and omp's pi-tui replacement draw.
  */
-export function createAskComponent({ questions, tui, theme, kit, signal, done }) {
-  const { Editor, Key, matchesKey, visibleWidth, wrapTextWithAnsi } = kit;
+export function createAskComponent({ questions, tui, theme, signal, done }) {
   const hasTabs = questions.length > 1;
   const submitTab = questions.length;
   const answers = new Map(); // single-select: question index -> { header, kind, label }
@@ -87,18 +236,8 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
   let finished = false;
   let cachedLines;
   let cachedWidth;
-
-  const editor = new Editor(tui, {
-    borderColor: (s) => theme.fg('accent', s),
-    selectList: {
-      selectedPrefix: (s) => theme.fg('accent', s),
-      selectedText: (s) => theme.fg('accent', s),
-      description: (s) => theme.fg('muted', s),
-      scrollInfo: (s) => theme.fg('dim', s),
-      noMatch: (s) => theme.fg('warning', s),
-    },
-  });
-
+  let editorText = '';
+  let editorCursor = 0;
   const onAbort = () => finish({ answers: [], cancelled: true, reason: 'aborted' });
   function finish(result) {
     if (finished) return;
@@ -110,9 +249,8 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
   if (signal?.aborted) onAbort();
 
   const refresh = () => {
-    editor.focused = focused && editing;
     cachedLines = undefined;
-    tui.requestRender();
+    if (typeof tui?.requestRender === 'function') tui.requestRender();
   };
   const pickOf = (index) => {
     if (!picks.has(index)) picks.set(index, { chosen: new Set(), text: '' });
@@ -150,61 +288,101 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
     advance();
   }
 
-  function openEditor(text = '') {
+  function openEditor(value = '') {
     editing = true;
-    editor.setText(text);
+    editorText = value;
+    editorCursor = value.length;
     refresh();
   }
-
-  editor.onSubmit = (value) => {
-    const answer = value.trim();
+  function insertEditorText(value) {
+    const clean = value.replace(/\r?\n/g, ' ').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+    if (!clean) return;
+    editorText = editorText.slice(0, editorCursor) + clean + editorText.slice(editorCursor);
+    editorCursor += clean.length;
+  }
+  function submitEditor() {
+    const answer = editorText.trim();
     if (questions[tab].multiSelect) {
       pickOf(tab).text = answer; // here an empty answer clears the typed one (unchecks it) instead of recording anything
       editing = false;
-      editor.setText('');
+      editorText = '';
+      editorCursor = 0;
       return refresh();
     }
     if (!answer) return; // an empty answer is never recorded: it must not read as approval
     editing = false;
-    editor.setText('');
+    editorText = '';
+    editorCursor = 0;
     commit({ kind: 'text', label: answer });
-  };
-
+  }
+  function handleEditorInput(input) {
+    if (input.key === 'escape') {
+      editing = false;
+      editorText = '';
+      editorCursor = 0;
+      return;
+    }
+    if (input.key === 'enter') return submitEditor();
+    if (input.key === 'backspace') {
+      if (editorCursor > 0) {
+        editorText = editorText.slice(0, editorCursor - 1) + editorText.slice(editorCursor);
+        editorCursor -= 1;
+      }
+      return;
+    }
+    if (input.key === 'delete') {
+      editorText = editorText.slice(0, editorCursor) + editorText.slice(editorCursor + 1);
+      return;
+    }
+    if (input.key === 'left') { editorCursor = Math.max(0, editorCursor - 1); return; }
+    if (input.key === 'right') { editorCursor = Math.min(editorText.length, editorCursor + 1); return; }
+    if (input.key === 'home') { editorCursor = 0; return; }
+    if (input.key === 'end') { editorCursor = editorText.length; return; }
+    if (input.key === 'space' || input.key === 'tab') insertEditorText(' ');
+    else if (input.text !== undefined) insertEditorText(input.text);
+  }
+  function renderEditor(width) {
+    const renderWidth = Math.max(1, width);
+    const before = editorText.slice(0, editorCursor);
+    const after = editorText.slice(editorCursor);
+    const first = after ? [...after][0] : ' ';
+    const rest = after ? after.slice(first.length) : '';
+    const marker = focused ? CURSOR_MARKER : '';
+    const cursor = `\x1b[7m${first}\x1b[27m`;
+    return wrapTextWithAnsi(before + marker + cursor + rest, renderWidth);
+  }
   function handleInput(data) {
     if (finished) return;
+    const input = parseInput(data);
+    if (input.key === 'release') return;
     if (editing) {
-      if (matchesKey(data, Key.escape)) {
-        editing = false;
-        editor.setText('');
-      } else {
-        editor.handleInput(data);
-      }
+      handleEditorInput(input);
       return refresh();
     }
     if (notice) { notice = ''; refresh(); }
-    if (matchesKey(data, Key.escape)) return finish({ answers: [], cancelled: true });
-    if (hasTabs && (matchesKey(data, Key.tab) || matchesKey(data, Key.right))) {
+    if (input.key === 'escape') return finish({ answers: [], cancelled: true });
+    if (hasTabs && (input.key === 'tab' || input.key === 'right')) {
       tab = (tab + 1) % (submitTab + 1);
       cursor = 0;
       return refresh();
     }
-    if (hasTabs && (matchesKey(data, Key.shift('tab')) || matchesKey(data, Key.left))) {
+    if (hasTabs && (input.key === 'shift+tab' || input.key === 'left')) {
       tab = (tab + submitTab) % (submitTab + 1);
       cursor = 0;
       return refresh();
     }
     if (tab === submitTab) {
-      if (matchesKey(data, Key.enter) && allAnswered()) finish({ answers: ordered(), cancelled: false });
+      if (input.key === 'enter' && allAnswered()) finish({ answers: ordered(), cancelled: false });
       return;
     }
     const options = rows(tab);
-    if (matchesKey(data, Key.up)) { cursor = Math.max(0, cursor - 1); return refresh(); }
-    if (matchesKey(data, Key.down)) { cursor = Math.min(options.length - 1, cursor + 1); return refresh(); }
+    if (input.key === 'up') { cursor = Math.max(0, cursor - 1); return refresh(); }
+    if (input.key === 'down') { cursor = Math.min(options.length - 1, cursor + 1); return refresh(); }
     const choice = options[cursor];
     if (questions[tab].multiSelect) {
       // Space and Enter both toggle a checkbox; only Enter on the Next/Submit row moves on.
-      const space = matchesKey(data, Key.space);
-      if (!space && !matchesKey(data, Key.enter)) return;
+      const space = input.key === 'space';
+      if (!space && input.key !== 'enter') return;
       if (choice.isConfirm) {
         if (space) return;
         if (answerFor(tab)) return advance();
@@ -220,7 +398,7 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
       if (!chosen.delete(cursor)) chosen.add(cursor);
       return refresh();
     }
-    if (matchesKey(data, Key.enter)) {
+    if (input.key === 'enter') {
       if (!choice.isOther) return commit({ kind: 'option', label: choice.label });
       openEditor();
     }
@@ -297,7 +475,7 @@ export function createAskComponent({ questions, tui, theme, kit, signal, done })
       if (editing) {
         lines.push('');
         add(' ', theme.fg('muted', 'Your answer:'));
-        for (const line of editor.render(Math.max(1, renderWidth - 2))) lines.push(` ${line}`);
+        for (const line of renderEditor(Math.max(1, renderWidth - 3))) lines.push(`  ${line}`);
       }
     }
     lines.push('');

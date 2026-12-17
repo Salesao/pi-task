@@ -8,6 +8,8 @@ import { test } from 'node:test';
 
 const params = { questions: [{ question: 'Choose?', header: 'Choice', options: [{ label: 'One' }, { label: 'Two' }] }] };
 const theme = { fg: (_, text) => text, bg: (_, text) => text, bold: (text) => text };
+const KEY = { enter: '\r', esc: '\x1b', escape: '\x1b', tab: '\t', space: ' ', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C' };
+const encode = (key) => KEY[key] ?? key;
 
 async function setup(t, scope = '@earendil-works') {
   const root = mkdtempSync(join(tmpdir(), 'pi-task-test-'));
@@ -69,8 +71,8 @@ test('registers only pi_task with either Pi package scope and reports a selectio
     const { tool } = await setup(t, scope);
     const controller = new AbortController();
     const { component, result } = open(tool, { signal: controller.signal });
-    component.handleInput('down');
-    component.handleInput('enter');
+    component.handleInput(encode('down'));
+    component.handleInput(encode('enter'));
     assert.match(await expectResult(result, 'submitted', [{ header: 'Choice', kind: 'option', label: 'Two' }]), /selected "Two"/);
     assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
   }
@@ -114,8 +116,8 @@ test('Esc, abort, shutdown and an unfinished window cannot submit answers', asyn
   for (const stop of ['esc', 'abort', 'shutdown']) {
     const controller = new AbortController();
     const { component, result } = open(tool, { input, signal: controller.signal });
-    component.handleInput('enter');
-    if (stop === 'esc') component.handleInput('esc');
+    component.handleInput(encode('enter'));
+    if (stop === 'esc') component.handleInput(encode('esc'));
     if (stop === 'abort') controller.abort();
     if (stop === 'shutdown') shutdown();
     await expectResult(result, stop === 'esc' ? 'cancelled' : 'aborted');
@@ -134,7 +136,7 @@ test('multiSelect is declared in the schema and the checked options come back as
 
   const input = { questions: [{ ...params.questions[0], multiSelect: true }] };
   const { component, result } = open(tool, { input });
-  for (const key of ['space', 'down', 'space', 'down', 'down', 'enter']) component.handleInput(key); // One, Two, then the Submit row
+  for (const key of ['space', 'down', 'space', 'down', 'down', 'enter']) component.handleInput(encode(key)); // One, Two, then the Submit row
   const selections = [{ kind: 'option', label: 'One' }, { kind: 'option', label: 'Two' }];
   assert.match(await expectResult(result, 'submitted', [{ header: 'Choice', kind: 'multi', label: 'One, Two', selections }]), /Choice: selected "One", "Two"/);
 

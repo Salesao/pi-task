@@ -28,4 +28,4 @@ An older orca-pod setup extension may still register `orca_pod_ask`. Both tools 
 
 See [NOTICE](NOTICE) for attribution and [LICENSE](LICENSE) for licensing.
 
-Verified with Pi 1.4.0 in an isolated agent directory. The terminal smoke covered option selection, free text, cancellation, and coexistence with the older setup extension.
+Verified with Pi 1.4.0 in an isolated agent directory and omp 19.7.0. The terminal smoke covered option selection, free text, cancellation, and coexistence with the older setup extension. The window is a plain rows object with no pi-tui import, so it works in both Pi and newer omp releases.

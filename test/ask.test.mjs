@@ -3,30 +3,15 @@ import { test } from "node:test";
 import { askResultText, createAskComponent, normalizeAskParams } from "../src/ask.js";
 import { normalizeTaskResult } from "../src/result.js";
 
-// src/ask.js is the pi_task question window without Pi imports: index.js passes in
-// the pi-tui kit. Here a fake kit stands in for it, so the keys, answers and abort handling run under node:test.
+// src/ask.js is the pi_task question window without Pi imports: it returns a plain rows object,
+// so the keys, answers and abort handling run under node:test with raw terminal input.
 
-class FakeEditor {
-  constructor() { this.text = ""; this.onSubmit = undefined; this.focused = false; }
-  setText(text) { this.text = text; }
-  getText() { return this.text; }
-  handleInput(data) {
-    if (data === "enter") this.onSubmit?.(this.text);
-    else if (data === "clear") this.text = "";
-    else this.text += data;
-  }
-  render() { return [`| ${this.text}${this.focused ? "\x1b_pi:c\x07" : ""}`]; }
-  invalidate() {}
-}
-
-const kit = {
-  Editor: FakeEditor,
-  Key: { enter: "enter", escape: "escape", tab: "tab", space: "space", up: "up", down: "down", left: "left", right: "right", shift: (key) => `shift+${key}` },
-  matchesKey: (data, key) => data === key,
-  visibleWidth: (text) => text.length,
-  // Cuts at the width, so the lines depend on it (a cache that ignores the width shows stale lines).
-  wrapTextWithAnsi: (text, width) => text.match(new RegExp(`.{1,${Math.max(1, width)}}`, "g")) ?? [""],
+const KEY = {
+  enter: "\r", escape: "\x1b", tab: "\t", "shift+tab": "\x1b[Z", space: " ",
+  up: "\x1b[A", down: "\x1b[B", left: "\x1b[D", right: "\x1b[C",
+  backspace: "\x7f", delete: "\x1b[3~",
 };
+const encode = (key) => KEY[key] ?? key;
 const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: (text) => text };
 
 const ROLLBACK = {
@@ -50,8 +35,8 @@ const MAP = {
 function open(questions, signal) {
   const calls = [];
   const tui = { renders: 0, requestRender() { this.renders++; } };
-  const component = createAskComponent({ questions, tui, theme, kit, signal, done: (result) => calls.push(result) });
-  const press = (...keys) => { for (const key of keys) component.handleInput(key); };
+  const component = createAskComponent({ questions, tui, theme, signal, done: (result) => calls.push(result) });
+  const press = (...keys) => { for (const key of keys) component.handleInput(encode(key)); };
   return { component, calls, press };
 }
 
@@ -289,7 +274,7 @@ test("multiSelect: Type something. adds a typed answer next to the checked optio
   assert.ok(component.render(80).join("\n").includes("Windows too"));
   press("space"); // clears the typed answer
   assert.ok(component.render(80).join("\n").includes("[ ] Type something."));
-  press("enter", "later", "enter", "enter", "clear", "enter"); // type again, reopen, erase it and save the empty text
+  press("enter", "later", "enter", "enter", "backspace", "backspace", "backspace", "backspace", "backspace", "enter"); // type again, reopen, erase it and save the empty text
   assert.ok(component.render(80).join("\n").includes("[ ] Type something."));
   press("enter", "Windows", "enter", "up", "up", "space", "down", "down", "down", "enter");
   assert.deepEqual(calls, [{

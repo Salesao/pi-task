@@ -4,7 +4,6 @@ import { normalizeTaskResult } from '../src/result.js';
 // Both Pi loaders resolve the legacy namespace to their own SDK packages.
 import { Type } from '@mariozechner/pi-ai';
 import { defineTool } from '@mariozechner/pi-coding-agent';
-import { Editor, Key, matchesKey, visibleWidth, wrapTextWithAnsi } from '@mariozechner/pi-tui';
 
 function askQuestionSchema(Type) {
   const AskOption = Type.Object({ label: Type.String(), description: Type.Optional(Type.String()) });
@@ -23,7 +22,6 @@ function toolResult(raw) {
 }
 
 export default async function register(pi) {
-  const kit = { Editor, Key, matchesKey, visibleWidth, wrapTextWithAnsi };
   const activeWindows = new Set();
   pi.on('session_shutdown', () => {
     for (const controller of activeWindows) controller.abort();
@@ -61,7 +59,7 @@ export default async function register(pi) {
       activeWindows.add(controller);
       try {
         const result = await ctx.ui.custom((tui, theme, _keybindings, done) => createAskComponent({
-          questions: parsed.questions, tui, theme, kit, signal: controller.signal, done,
+          questions: parsed.questions, tui, theme, signal: controller.signal, done,
         }));
         if (controller.signal.aborted) return toolResult({ status: 'aborted' });
         if (result === undefined && ctx.mode === undefined) return toolResult({ status: 'no-ui', mode: 'without terminal UI' });
